@@ -152,12 +152,12 @@ cmake --build build --target UDS_installer  # build/bin/UDS-installer/...-instal
 └── lib_iso15765/               # ISO-TP 协议栈
 ```
 
-## 第三方组件与许可
+## 许可证
+
+本仓库自有代码采用 [MIT License](LICENSE)。第三方组件遵循各自许可：
 
 | 组件 | 许可 | 说明 |
 | --- | --- | --- |
 | [lib_iso15765](lib_iso15765/) | BSD-2-Clause | 见源文件头部版权声明 |
 | Qt 6 | LGPLv3 / 商业许可 | 动态链接部署 |
 | ZLG ControlCAN | 随 ZLG 设备 SDK 分发 | 运行依赖 `ControlCAN.dll` |
-
-本仓库自有代码暂未声明许可证。
