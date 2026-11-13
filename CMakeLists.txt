@@ -30,7 +30,7 @@ endif()
 set(H_BINS_DIR "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${H_BINS_DIR}/${PROJECT_NAME}")
 
-add_executable(UDS
+add_executable(UDS WIN32
     main.cpp
     mainwindow.cpp
     mainwindow.h

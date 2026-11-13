@@ -9,6 +9,7 @@
 #define RESET_BUSY_MS      1500
 #define PENDING_DELAY_MS   20
 #define MAX_BLOCK_LENGTH   0x0FFF
+#define MAX_BLOCK_DATA     (MAX_BLOCK_LENGTH - 2)
 #define HASH_CHUNK_SIZE    (64U * 1024U)
 
 static QString payloadToHex(const QByteArray &data)
@@ -979,8 +980,18 @@ void UdsServer::handleTransferData(const QByteArray &request)
     }
 
     QByteArray data = request.mid(2);
-    if (static_cast<quint32>(data.size()) > m_downloadRemaining ||
-        !m_flash.write(m_downloadAddress, data))
+    const quint32 expectedLength = qMin<quint32>(static_cast<quint32>(MAX_BLOCK_DATA),
+                                                 m_downloadRemaining);
+    if (static_cast<quint32>(data.size()) != expectedLength)
+    {
+        appendLog(false, 0, QByteArray(),
+                  QString("0x36 长度不符，丢弃且不回复: BSC=%1 收到 %2 字节，期望 %3 字节")
+                      .arg(sequence)
+                      .arg(data.size())
+                      .arg(expectedLength));
+        return;
+    }
+    if (!m_flash.write(m_downloadAddress, data))
     {
         respondNegative(0x36, 0x31);
         return;
