@@ -19,11 +19,6 @@ void SecurityAccess::reset()
 
 QByteArray SecurityAccess::generateSeed(quint8 level)
 {
-    if (level != 0x01 && level != 0x03)
-    {
-        return QByteArray();
-    }
-
     m_pendingLevel = level;
     m_lastSeed.clear();
 
@@ -40,7 +35,7 @@ bool SecurityAccess::hasSeed(quint8 level) const
     return m_pendingLevel == level && m_lastSeed.size() == 4;
 }
 
-bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key)
+bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key, quint32 mask)
 {
     if (!hasSeed(level))
     {
@@ -52,8 +47,27 @@ bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key)
         return false;
     }
 
-    // TODO: 在此加入 seed -> key 校验算法，当前仅校验长度
-    bool valid = (key.size() == 4);
+    bool valid = false;
+    if (key.size() == 4)
+    {
+        if (0U == mask)
+        {
+            valid = true;
+        }
+        else
+        {
+            const quint32 seed = (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(0))) << 24)
+                               | (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(1))) << 16)
+                               | (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(2))) << 8)
+                               | (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(3))));
+            const quint32 expected = (((seed << 3) ^ (seed >> 7)) << 5) ^ ((seed | mask) << 4);
+            const quint32 received = (static_cast<quint32>(static_cast<quint8>(key.at(0))) << 24)
+                                   | (static_cast<quint32>(static_cast<quint8>(key.at(1))) << 16)
+                                   | (static_cast<quint32>(static_cast<quint8>(key.at(2))) << 8)
+                                   | (static_cast<quint32>(static_cast<quint8>(key.at(3))));
+            valid = (received == expected);
+        }
+    }
 
     if (valid)
     {

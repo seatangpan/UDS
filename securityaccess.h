@@ -12,11 +12,13 @@ public:
     // 会话切换或复位时调用，清空解锁状态与尝试次数
     void reset();
 
-    // 生成种子，返回空表示安全等级不支持
+    // 生成种子（4 字节随机数）
     QByteArray generateSeed(quint8 level);
 
     bool hasSeed(quint8 level) const;
-    bool verifyKey(quint8 level, const QByteArray &key);
+
+    // 校验密钥：mask 为 0 时仅校验长度，非 0 时按 (((seed<<3)^(seed>>7))<<5)^((seed|mask)<<4)
+    bool verifyKey(quint8 level, const QByteArray &key, quint32 mask);
 
     int getUnlockedLevel() const { return m_unlockedLevel; }
     bool isAttemptsExceeded() const { return m_attemptsExceeded; }

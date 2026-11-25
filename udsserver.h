@@ -39,10 +39,7 @@ public:
         quint32 responseId = 0x7E8;
         quint32 functionalId = 0x7DF;
         bool extendedFrame = false;
-        quint32 flashBase = 0x80040000;
-        quint32 flashSize = 0x00400000;
         quint16 p2Ms = 50;
-        QString imagePath;
     };
 
     explicit UdsServer(QObject *parent = nullptr);
@@ -66,6 +63,15 @@ signals:
 private slots:
     void onFramesReceived(QVector<CANFrame> frames);
     void onPollTimeout();
+
+protected:
+    /* 控制器差异钩子（由派生类实现） */
+    virtual bool isSessionSupported(quint8 session) const = 0;
+    virtual bool isProgrammingSession(quint8 session) const = 0;
+    virtual bool isSecuritySubSupported(quint8 sub) const = 0;
+    virtual quint32 securityKeyMask() const = 0;
+    virtual quint16 precheckRoutineId() const = 0;
+    virtual bool precheckRespondsStatus() const = 0;
 
 private:
     void run() override;
@@ -99,9 +105,6 @@ private:
     bool requireProgramming(quint8 sid);
     bool requireProgrammingSecurity(quint8 sid);
     bool readDid(quint16 did, QByteArray &value) const;
-    quint32 downloadCrc() const;
-    void recordRange(quint32 address, quint32 length);
-    void dropRange(quint32 address, quint32 length);
     void stepImageHash();
     void resetDiagnosticState();
 
@@ -143,28 +146,72 @@ private:
     qint64 m_resetUntilMs;
     bool m_dtcSettingEnabled;
     bool m_downloadActive;
+    bool m_downloadIsRam;
     quint32 m_downloadAddress;
     quint32 m_downloadRemaining;
     quint32 m_downloadTotal;
     quint8 m_blockCounter;
     QByteArray m_fingerprint;
-
-    struct DownloadRange
-    {
-        quint32 address;
-        quint32 length;
-    };
-    QVector<DownloadRange> m_downloadRanges;
+    QByteArray m_ramData;
 
     QCryptographicHash m_imageHash{QCryptographicHash::Sha256};
     bool m_hashActive;
     quint32 m_hashOffset;
+    QByteArray m_hashData;
     bool m_unerasedWarned;
 
     UdsStats m_stats;
     qint64 m_lastStatsMs;
     qint64 m_rateMs;
     quint64 m_rateFrames;
+};
+
+/* VCU 控制器（优控/铂雷科） */
+class VcuServer : public UdsServer
+{
+public:
+    explicit VcuServer(QObject *parent = nullptr) : UdsServer(parent) {}
+
+protected:
+    bool isSessionSupported(quint8 session) const override
+    {
+        return session == 0x01 || session == 0x02 || session == 0x03;
+    }
+    bool isProgrammingSession(quint8 session) const override
+    {
+        return session == 0x02;
+    }
+    bool isSecuritySubSupported(quint8 sub) const override
+    {
+        return sub >= 0x01 && sub <= 0x04;
+    }
+    quint32 securityKeyMask() const override { return 0U; }
+    quint16 precheckRoutineId() const override { return 0x0203; }
+    bool precheckRespondsStatus() const override { return false; }
+};
+
+/* TCU 控制器（法士特/中德/绿控） */
+class TcuServer : public UdsServer
+{
+public:
+    explicit TcuServer(QObject *parent = nullptr) : UdsServer(parent) {}
+
+protected:
+    bool isSessionSupported(quint8 session) const override
+    {
+        return session == 0x01 || session == 0x02 || session == 0x03 || session == 0x60;
+    }
+    bool isProgrammingSession(quint8 session) const override
+    {
+        return session == 0x02 || session == 0x60;
+    }
+    bool isSecuritySubSupported(quint8 sub) const override
+    {
+        return sub == 0x61 || sub == 0x62;
+    }
+    quint32 securityKeyMask() const override { return 0x28367B24U; }
+    quint16 precheckRoutineId() const override { return 0xF002; }
+    bool precheckRespondsStatus() const override { return true; }
 };
 
 #endif // UDSSERVER_H

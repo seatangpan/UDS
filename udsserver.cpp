@@ -1,6 +1,5 @@
 #include "udsserver.h"
 #include <QTimer>
-#include <QFileInfo>
 #include <QDir>
 #include <QDebug>
 #include <string.h>
@@ -35,7 +34,7 @@ UdsServer *UdsServer::s_instance = nullptr;
 UdsServer::UdsServer(QObject *parent)
     : QThread(parent), m_canThread(nullptr), m_stopFlag(false), m_running(false),
       m_session(0x01), m_lastRequestMs(0), m_resetUntilMs(-1), m_dtcSettingEnabled(true),
-      m_downloadActive(false), m_downloadAddress(0), m_downloadRemaining(0), m_downloadTotal(0),
+      m_downloadActive(false), m_downloadIsRam(false), m_downloadAddress(0), m_downloadRemaining(0), m_downloadTotal(0),
       m_blockCounter(0), m_hashActive(false), m_hashOffset(0), m_unerasedWarned(false),
       m_lastStatsMs(0), m_rateMs(0), m_rateFrames(0)
 {
@@ -97,28 +96,9 @@ bool UdsServer::startServer(const Config &config)
         emit serverError("请求 ID、响应 ID、功能 ID 不能相同");
         return false;
     }
-    if (config.flashSize < 0x1000)
-    {
-        emit serverError("镜像大小不能小于 4KB");
-        return false;
-    }
-    if (!config.imagePath.isEmpty())
-    {
-        QFileInfo info(config.imagePath);
-        if (!info.absoluteDir().exists())
-        {
-            emit serverError("镜像文件目录不存在");
-            return false;
-        }
-    }
 
     m_config = config;
-    m_flash.configure(config.flashBase, config.flashSize, config.imagePath);
-    if (!m_flash.open())
-    {
-        emit serverError("打开镜像文件失败: " + config.imagePath);
-        return false;
-    }
+    m_flash.open();
 
     m_stopFlag = false;
     start();
@@ -148,7 +128,6 @@ void UdsServer::run()
     m_security.reset();
     m_downloadActive = false;
     m_blockCounter = 0;
-    m_downloadRanges.clear();
     m_hashActive = false;
     m_hashOffset = 0;
     m_unerasedWarned = false;
@@ -168,7 +147,6 @@ void UdsServer::run()
     if (!createTpLink())
     {
         emit serverError("ISO-TP 通道创建失败");
-        m_flash.close();
         m_running = false;
         emit serverStateChanged(false);
         return;
@@ -186,8 +164,6 @@ void UdsServer::run()
     exec();
 
     timer.stop();
-    m_flash.flush();
-    m_flash.close();
     m_running = false;
     emit serverStateChanged(false);
 }
@@ -508,7 +484,7 @@ void UdsServer::handleSessionControl(const QByteArray &request)
     const quint8 session = sub & 0x7F;
     const bool suppress = (sub & 0x80) != 0;
 
-    if (session != 0x01 && session != 0x02 && session != 0x03)
+    if (!isSessionSupported(session))
     {
         respondNegative(0x10, 0x12);
         return;
@@ -526,7 +502,7 @@ void UdsServer::handleSessionControl(const QByteArray &request)
     if (!suppress)
     {
         const quint16 p2 = m_config.p2Ms;
-        const quint16 p2Star = (0x02 == session) ? 0x01F4U : 0x07D0U;
+        const quint16 p2Star = isProgrammingSession(session) ? 0x01F4U : 0x07D0U;
 
         QByteArray response;
         response.append(static_cast<char>(0x50));
@@ -625,7 +601,7 @@ void UdsServer::handleSecurityAccess(const QByteArray &request)
         respondNegative(0x27, 0x7F);
         return;
     }
-    if (sub != 0x01 && sub != 0x02 && sub != 0x03 && sub != 0x04)
+    if (!isSecuritySubSupported(sub))
     {
         respondNegative(0x27, 0x12);
         return;
@@ -667,7 +643,7 @@ void UdsServer::handleSecurityAccess(const QByteArray &request)
         }
 
         QByteArray key = request.mid(2);
-        if (m_security.verifyKey(level, key))
+        if (m_security.verifyKey(level, key, securityKeyMask()))
         {
             QByteArray response;
             response.append(static_cast<char>(0x67));
@@ -770,9 +746,8 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
     response.append(static_cast<char>((routineId >> 8) & 0xFF));
     response.append(static_cast<char>(routineId & 0xFF));
 
-    switch (routineId)
+    if (routineId == precheckRoutineId())
     {
-    case 0x0203:
         if (m_session == 0x01)
         {
             respondNegative(0x31, 0x7F);
@@ -785,10 +760,17 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
         }
         if (!suppress)
         {
+            if (precheckRespondsStatus())
+            {
+                response.append(static_cast<char>(0x00));
+            }
             respondPositive(response);
         }
-        break;
+        return;
+    }
 
+    switch (routineId)
+    {
     case 0x0202:
     {
         if (!requireProgrammingSecurity(0x31))
@@ -807,7 +789,10 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
             reference = (reference << 8) | static_cast<quint8>(request.at(4 + i));
         }
 
-        const quint32 actual = downloadCrc();
+        quint32 actual = 0xFFFFFFFFU;
+        actual = crc32Update(actual, m_ramData);
+        actual ^= 0xFFFFFFFFU;
+
         if (reference != actual)
         {
             appendLog(false, 0, QByteArray(),
@@ -818,9 +803,15 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
             return;
         }
 
+        appendLog(false, 0, QByteArray(),
+                  QString("CRC 校验通过: 0x%1")
+                      .arg(actual, 8, 16, QLatin1Char('0')));
+
         if (!suppress)
         {
-            respondPositive(response);
+            response.append(static_cast<char>(0x00));
+            respondPending(0x31);
+            respondPositive(response, PENDING_DELAY_MS);
         }
         break;
     }
@@ -833,15 +824,33 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
         }
 
         QByteArray record = request.mid(4);
+        quint32 address = 0;
+        quint32 length = 0;
+        bool parsed = false;
+
         if (record.size() >= 9 && static_cast<quint8>(record.at(0)) == 0x44)
         {
-            quint32 address = 0;
-            quint32 length = 0;
+            /* VCU/MCU: 0x44 地址长度标识 + addr(4) + len(4) */
             for (int i = 0; i < 4; i++)
             {
                 address = (address << 8) | static_cast<quint8>(record.at(1 + i));
                 length = (length << 8) | static_cast<quint8>(record.at(5 + i));
             }
+            parsed = true;
+        }
+        else if (record.size() >= 8)
+        {
+            /* TCU: 无地址长度标识, 直接 addr(4) + len(4) */
+            for (int i = 0; i < 4; i++)
+            {
+                address = (address << 8) | static_cast<quint8>(record.at(i));
+                length = (length << 8) | static_cast<quint8>(record.at(4 + i));
+            }
+            parsed = true;
+        }
+
+        if (parsed)
+        {
             if (!m_flash.contains(address, length))
             {
                 respondNegative(0x31, 0x31);
@@ -852,8 +861,7 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
                 respondPending(0x31);
             }
             m_flash.eraseRange(address, length);
-            m_flash.flush();
-            dropRange(address, length);
+            m_blockCounter = 0;
             m_hashActive = false;
             if (!suppress)
             {
@@ -931,16 +939,17 @@ void UdsServer::handleRequestDownload(const QByteArray &request)
         length = (length << 8) | static_cast<quint8>(request.at(3 + addressLength + i));
     }
 
-    if (length == 0 || !m_flash.contains(address, length))
+    if (length == 0)
     {
         respondNegative(0x34, 0x31);
         return;
     }
 
+    m_downloadIsRam = !m_flash.contains(address, length);
+
     m_downloadAddress = address;
     m_downloadRemaining = length;
     m_downloadTotal = length;
-    m_blockCounter = 0;
     m_downloadActive = true;
     m_unerasedWarned = false;
 
@@ -991,22 +1000,26 @@ void UdsServer::handleTransferData(const QByteArray &request)
                       .arg(expectedLength));
         return;
     }
-    if (!m_flash.write(m_downloadAddress, data))
-    {
-        respondNegative(0x36, 0x31);
-        return;
-    }
+    m_ramData.append(data);
 
-    m_hashActive = false;
-    recordRange(m_downloadAddress, static_cast<quint32>(data.size()));
-    if (!m_unerasedWarned &&
-        !m_flash.isErased(m_downloadAddress, static_cast<quint32>(data.size())))
+    if (!m_downloadIsRam)
     {
-        m_unerasedWarned = true;
-        appendLog(false, 0, QByteArray(),
-                  QString("写入未擦除区域: 0x%1 长度 %2")
-                      .arg(m_downloadAddress, 8, 16, QLatin1Char('0'))
-                      .arg(data.size()));
+        if (!m_flash.write(m_downloadAddress, data))
+        {
+            respondNegative(0x36, 0x31);
+            return;
+        }
+
+        m_hashActive = false;
+        if (!m_unerasedWarned &&
+            !m_flash.isErased(m_downloadAddress, static_cast<quint32>(data.size())))
+        {
+            m_unerasedWarned = true;
+            appendLog(false, 0, QByteArray(),
+                      QString("写入未擦除区域: 0x%1 长度 %2")
+                          .arg(m_downloadAddress, 8, 16, QLatin1Char('0'))
+                          .arg(data.size()));
+        }
     }
 
     m_downloadAddress += static_cast<quint32>(data.size());
@@ -1042,13 +1055,13 @@ void UdsServer::handleTransferExit(const QByteArray &request)
     }
 
     m_downloadActive = false;
-    m_flash.flush();
 
     respondPositive(QByteArray(1, static_cast<char>(0x77)));
 
     emit downloadProgress(m_downloadTotal, m_downloadTotal);
 
     m_imageHash.reset();
+    m_hashData = m_flash.flatten();
     m_hashOffset = 0;
     m_hashActive = true;
 }
@@ -1102,7 +1115,7 @@ void UdsServer::handleControlDtcSetting(const QByteArray &request)
 
 bool UdsServer::requireProgramming(quint8 sid)
 {
-    if (m_session != 0x02)
+    if (!isProgrammingSession(m_session))
     {
         respondNegative(sid, 0x7F);
         return false;
@@ -1144,89 +1157,21 @@ bool UdsServer::readDid(quint16 did, QByteArray &value) const
     case 0xF195:
         value = QByteArray(14, static_cast<char>(0xFF));
         return true;
+    case 0xF1A2:
+        value = QByteArray("UAES", 4);
+        return true;
+    case 0xF300:
+        value = QByteArray("GN01340_A_260520_1110_TL_V14.6_V2.09", 36);
+        value.append(4, static_cast<char>(0x00));
+        return true;
     default:
         return false;
     }
 }
 
-void UdsServer::recordRange(quint32 address, quint32 length)
-{
-    if (length == 0)
-    {
-        return;
-    }
-
-    const quint64 end = static_cast<quint64>(address) + length;
-    for (int i = 0; i < m_downloadRanges.size(); i++)
-    {
-        const quint64 rangeStart = m_downloadRanges.at(i).address;
-        const quint64 rangeEnd = rangeStart + m_downloadRanges.at(i).length;
-        if (address >= rangeStart && end <= rangeEnd)
-        {
-            return;
-        }
-        if (rangeEnd == address)
-        {
-            m_downloadRanges[i].length += length;
-            return;
-        }
-        if (end == rangeStart)
-        {
-            m_downloadRanges[i].address = address;
-            m_downloadRanges[i].length += length;
-            return;
-        }
-    }
-
-    DownloadRange range;
-    range.address = address;
-    range.length = length;
-    m_downloadRanges.append(range);
-}
-
-void UdsServer::dropRange(quint32 address, quint32 length)
-{
-    if (length == 0)
-    {
-        return;
-    }
-
-    const quint64 eraseStart = address;
-    const quint64 eraseEnd = static_cast<quint64>(address) + length;
-    QVector<DownloadRange> kept;
-
-    for (int i = 0; i < m_downloadRanges.size(); i++)
-    {
-        const DownloadRange &range = m_downloadRanges.at(i);
-        const quint64 rangeStart = range.address;
-        const quint64 rangeEnd = rangeStart + range.length;
-        if (rangeEnd <= eraseStart || rangeStart >= eraseEnd)
-        {
-            kept.append(range);
-            continue;
-        }
-        if (rangeStart < eraseStart)
-        {
-            DownloadRange head;
-            head.address = range.address;
-            head.length = static_cast<quint32>(eraseStart - rangeStart);
-            kept.append(head);
-        }
-        if (eraseEnd < rangeEnd)
-        {
-            DownloadRange tail;
-            tail.address = address + length;
-            tail.length = static_cast<quint32>(rangeEnd - eraseEnd);
-            kept.append(tail);
-        }
-    }
-
-    m_downloadRanges = kept;
-}
-
 void UdsServer::stepImageHash()
 {
-    const quint32 size = m_flash.getSize();
+    const quint32 size = static_cast<quint32>(m_hashData.size());
     quint32 length = (m_hashOffset < size) ? (size - m_hashOffset) : 0U;
 
     if (length == 0U)
@@ -1242,28 +1187,8 @@ void UdsServer::stepImageHash()
         length = HASH_CHUNK_SIZE;
     }
 
-    const QByteArray chunk = m_flash.read(m_flash.getBase() + m_hashOffset, length);
-    if (chunk.isEmpty())
-    {
-        m_hashActive = false;
-        return;
-    }
-
-    m_imageHash.addData(chunk);
-    m_hashOffset += static_cast<quint32>(chunk.size());
-}
-
-quint32 UdsServer::downloadCrc() const
-{
-    quint32 crc = 0xFFFFFFFFU;
-
-    for (int i = 0; i < m_downloadRanges.size(); i++)
-    {
-        const DownloadRange &range = m_downloadRanges.at(i);
-        crc = crc32Update(crc, m_flash.read(range.address, range.length));
-    }
-
-    return crc ^ 0xFFFFFFFFU;
+    m_imageHash.addData(m_hashData.mid(static_cast<int>(m_hashOffset), static_cast<int>(length)));
+    m_hashOffset += length;
 }
 
 void UdsServer::resetDiagnosticState()
@@ -1271,8 +1196,9 @@ void UdsServer::resetDiagnosticState()
     m_session = 0x01;
     m_security.reset();
     m_downloadActive = false;
+    m_downloadIsRam = false;
     m_blockCounter = 0;
-    m_downloadRanges.clear();
+    m_ramData.clear();
     emit sessionChanged(m_session);
     emit securityChanged(0);
 }

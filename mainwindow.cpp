@@ -16,7 +16,6 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QFileDialog>
-#include <QFileInfo>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QTimer>
@@ -130,35 +129,23 @@ void MainWindow::setupUi()
     m_extendedCheck = new QCheckBox("扩展帧 (29bit)", udsGroup);
     udsLayout->addWidget(m_extendedCheck, 0, 6, 1, 2);
 
-    udsLayout->addWidget(new QLabel("镜像基址:", udsGroup), 1, 0);
-    m_flashBaseEdit = new QLineEdit("0x80040000", udsGroup);
-    udsLayout->addWidget(m_flashBaseEdit, 1, 1);
-
-    udsLayout->addWidget(new QLabel("镜像大小:", udsGroup), 1, 2);
-    m_flashSizeEdit = new QLineEdit("0x00400000", udsGroup);
-    udsLayout->addWidget(m_flashSizeEdit, 1, 3);
-
-    udsLayout->addWidget(new QLabel("镜像文件:", udsGroup), 1, 4);
-    m_imagePathEdit = new QLineEdit("flash_image.bin", udsGroup);
-    udsLayout->addWidget(m_imagePathEdit, 1, 5, 1, 2);
-    m_browseButton = new QPushButton("浏览", udsGroup);
-    udsLayout->addWidget(m_browseButton, 1, 7);
-
     m_startButton = new QPushButton("启动服务", udsGroup);
     m_stopButton = new QPushButton("停止服务", udsGroup);
-    m_clearImageButton = new QPushButton("清空镜像", udsGroup);
-    m_saveImageButton = new QPushButton("另存镜像", udsGroup);
-    udsLayout->addWidget(m_startButton, 2, 0, 1, 2);
-    udsLayout->addWidget(m_stopButton, 2, 2, 1, 2);
-    udsLayout->addWidget(m_clearImageButton, 2, 4, 1, 1);
-    udsLayout->addWidget(m_saveImageButton, 2, 5, 1, 1);
+    udsLayout->addWidget(m_startButton, 1, 0, 1, 2);
+    udsLayout->addWidget(m_stopButton, 1, 2, 1, 2);
 
-    udsLayout->addWidget(new QLabel("P2 (ms):", udsGroup), 2, 6);
+    udsLayout->addWidget(new QLabel("P2 (ms):", udsGroup), 1, 6);
     m_p2Spin = new QSpinBox(udsGroup);
     m_p2Spin->setRange(1, 65535);
     m_p2Spin->setValue(50);
     m_p2Spin->setMaximumWidth(110);
-    udsLayout->addWidget(m_p2Spin, 2, 7);
+    udsLayout->addWidget(m_p2Spin, 1, 7);
+
+    udsLayout->addWidget(new QLabel("ECU 类型:", udsGroup), 3, 0);
+    m_ecuTypeCombo = new QComboBox(udsGroup);
+    m_ecuTypeCombo->addItem("VCU", 0);
+    m_ecuTypeCombo->addItem("TCU", 1);
+    udsLayout->addWidget(m_ecuTypeCombo, 3, 1);
 
     mainLayout->addWidget(udsGroup);
 
@@ -246,14 +233,28 @@ void MainWindow::setupConnections()
     connect(m_closeButton, &QPushButton::clicked, this, &MainWindow::onCloseDeviceClicked);
     connect(m_startButton, &QPushButton::clicked, this, &MainWindow::onStartServerClicked);
     connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::onStopServerClicked);
-    connect(m_browseButton, &QPushButton::clicked, this, &MainWindow::onBrowseImageClicked);
-    connect(m_clearImageButton, &QPushButton::clicked, this, &MainWindow::onClearImageClicked);
-    connect(m_saveImageButton, &QPushButton::clicked, this, &MainWindow::onSaveImageClicked);
     connect(m_clearLogButton, &QPushButton::clicked, this, &MainWindow::onClearLogClicked);
     connect(m_exportLogButton, &QPushButton::clicked, this, &MainWindow::onExportLogClicked);
     connect(m_autoScrollCheckBox, &QCheckBox::toggled, this, &MainWindow::onAutoScrollToggled);
 
-    m_server = new UdsServer(this);
+    createServer();
+    connect(m_ecuTypeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onEcuTypeChanged);
+}
+
+void MainWindow::createServer()
+{
+    if (m_server)
+    {
+        m_server->stopServer();
+        m_server->deleteLater();
+        m_server = nullptr;
+    }
+
+    const bool tcu = (nullptr != m_ecuTypeCombo && 1 == m_ecuTypeCombo->currentData().toInt());
+    m_server = tcu ? static_cast<UdsServer *>(new TcuServer(this))
+                   : static_cast<UdsServer *>(new VcuServer(this));
+
     connect(m_server, &UdsServer::udsMessage, this, &MainWindow::onUdsMessage);
     connect(m_server, &UdsServer::sessionChanged, this, &MainWindow::onSessionChanged);
     connect(m_server, &UdsServer::securityChanged, this, &MainWindow::onSecurityChanged);
@@ -263,6 +264,43 @@ void MainWindow::setupConnections()
     connect(m_server, &UdsServer::resetRequested, this, &MainWindow::onResetRequested);
     connect(m_server, &UdsServer::serverError, this, &MainWindow::onServerError);
     connect(m_server, &UdsServer::serverStateChanged, this, &MainWindow::onServerStateChanged);
+}
+
+void MainWindow::applyEcuDefaults(int ecuType)
+{
+    if (1 == ecuType)
+    {
+        /* TCU（法士特 29bit） */
+        m_requestIdEdit->setText("0x18DA03F1");
+        m_responseIdEdit->setText("0x18DAF103");
+        m_functionalIdEdit->setText("0x18DBFFF1");
+        m_extendedCheck->setChecked(true);
+    }
+    else
+    {
+        /* VCU（11bit） */
+        m_requestIdEdit->setText("0x7DC");
+        m_responseIdEdit->setText("0x7D4");
+        m_functionalIdEdit->setText("0x7DF");
+        m_extendedCheck->setChecked(false);
+    }
+}
+
+void MainWindow::onEcuTypeChanged(int index)
+{
+    if (m_serverRunning)
+    {
+        return;
+    }
+
+    const bool hadDevice = m_deviceOpened;
+    applyEcuDefaults(index);
+    createServer();
+    if (hadDevice && m_canThread)
+    {
+        m_server->setCanThread(m_canThread);
+    }
+    updateStatusBar();
 }
 
 void MainWindow::updateControlsState()
@@ -278,17 +316,12 @@ void MainWindow::updateControlsState()
     m_stopButton->setEnabled(m_serverRunning);
 
     const bool configEnabled = !m_serverRunning;
+    m_ecuTypeCombo->setEnabled(configEnabled);
     m_requestIdEdit->setEnabled(configEnabled);
     m_responseIdEdit->setEnabled(configEnabled);
     m_functionalIdEdit->setEnabled(configEnabled);
     m_extendedCheck->setEnabled(configEnabled);
-    m_flashBaseEdit->setEnabled(configEnabled);
-    m_flashSizeEdit->setEnabled(configEnabled);
     m_p2Spin->setEnabled(configEnabled);
-    m_imagePathEdit->setEnabled(configEnabled);
-    m_browseButton->setEnabled(configEnabled);
-    m_clearImageButton->setEnabled(configEnabled);
-    m_saveImageButton->setEnabled(configEnabled);
 }
 
 void MainWindow::updateStatusBar()
@@ -389,22 +422,9 @@ void MainWindow::onStartServerClicked()
         QMessageBox::warning(this, "提示", "功能 ID 格式错误");
         return;
     }
-    config.flashBase = parseUint(m_flashBaseEdit->text(), 0x80040000, &ok);
-    if (!ok)
-    {
-        QMessageBox::warning(this, "提示", "镜像基址格式错误");
-        return;
-    }
-    config.flashSize = parseUint(m_flashSizeEdit->text(), 0x00400000, &ok);
-    if (!ok)
-    {
-        QMessageBox::warning(this, "提示", "镜像大小格式错误");
-        return;
-    }
 
     config.extendedFrame = m_extendedCheck->isChecked();
     config.p2Ms = static_cast<quint16>(m_p2Spin->value());
-    config.imagePath = m_imagePathEdit->text().trimmed();
 
     const quint32 maxId = config.extendedFrame ? 0x1FFFFFFF : 0x7FF;
     if (config.requestId > maxId || config.responseId > maxId || config.functionalId > maxId)
@@ -419,85 +439,6 @@ void MainWindow::onStartServerClicked()
 void MainWindow::onStopServerClicked()
 {
     m_server->stopServer();
-}
-
-void MainWindow::onBrowseImageClicked()
-{
-    QString path = QFileDialog::getSaveFileName(this, "选择镜像文件", m_imagePathEdit->text(),
-                                                "镜像文件 (*.bin);;所有文件 (*)");
-    if (!path.isEmpty())
-    {
-        m_imagePathEdit->setText(path);
-    }
-}
-
-void MainWindow::onClearImageClicked()
-{
-    if (m_serverRunning)
-    {
-        return;
-    }
-
-    bool ok = true;
-    quint32 base = parseUint(m_flashBaseEdit->text(), 0x80040000, &ok);
-    quint32 size = parseUint(m_flashSizeEdit->text(), 0x00400000, &ok);
-    if (!ok || size < 0x1000)
-    {
-        QMessageBox::warning(this, "提示", "镜像基址或大小格式错误");
-        return;
-    }
-
-    if (QMessageBox::question(this, "确认", "确定要将镜像全部填充为 0xFF 吗？",
-                              QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
-    {
-        return;
-    }
-
-    FlashImage image;
-    image.configure(base, size, m_imagePathEdit->text().trimmed());
-    if (!image.open())
-    {
-        QMessageBox::warning(this, "提示", "打开镜像文件失败");
-        return;
-    }
-    image.eraseAll();
-    image.save();
-    m_shaLabel->setText(image.getSha256());
-    image.close();
-
-    m_progressBar->setValue(0);
-    m_downloadLabel->setText("空闲");
-    statusBar()->showMessage("镜像已清空（0xFF）", 3000);
-}
-
-void MainWindow::onSaveImageClicked()
-{
-    const QString source = m_imagePathEdit->text().trimmed();
-    if (source.isEmpty() || !QFile::exists(source))
-    {
-        QMessageBox::warning(this, "提示", "当前镜像文件不存在");
-        return;
-    }
-
-    QString target = QFileDialog::getSaveFileName(this, "另存镜像", source,
-                                                  "镜像文件 (*.bin);;所有文件 (*)");
-    if (target.isEmpty() || target == source)
-    {
-        return;
-    }
-
-    if (QFile::exists(target) && !QFile::remove(target))
-    {
-        QMessageBox::warning(this, "提示", "无法覆盖目标文件");
-        return;
-    }
-    if (!QFile::copy(source, target))
-    {
-        QMessageBox::warning(this, "提示", "保存镜像失败");
-        return;
-    }
-
-    statusBar()->showMessage("镜像已另存: " + target, 3000);
 }
 
 void MainWindow::onClearLogClicked()

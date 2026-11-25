@@ -1,148 +1,52 @@
 #include "flashimage.h"
-#include <QCryptographicHash>
 
-FlashImage::FlashImage()
-    : m_base(0), m_size(0), m_writtenBytes(0), m_file(nullptr)
+void FlashImage::open()
 {
-}
-
-FlashImage::~FlashImage()
-{
-    close();
-}
-
-void FlashImage::configure(quint32 base, quint32 size, const QString &path)
-{
-    close();
-    m_base = base;
-    m_size = size;
-    m_path = path;
+    m_sparse.clear();
     m_writtenBytes = 0;
     m_erasedRanges.clear();
-}
-
-bool FlashImage::open()
-{
-    close();
-
-    if (m_size == 0)
-    {
-        return false;
-    }
-
-    QByteArray erased(static_cast<int>(m_size), static_cast<char>(0xFF));
-    m_data = erased;
-    m_writtenBytes = 0;
-    m_erasedRanges.clear();
-
-    if (m_path.isEmpty())
-    {
-        return true;
-    }
-
-    m_file = new QFile(m_path);
-    if (m_file->exists() && m_file->size() == static_cast<qint64>(m_size))
-    {
-        if (m_file->open(QIODevice::ReadWrite))
-        {
-            QByteArray fileData = m_file->readAll();
-            if (fileData.size() == static_cast<int>(m_size))
-            {
-                m_data = fileData;
-            }
-            else
-            {
-                m_file->seek(0);
-                m_file->write(m_data);
-            }
-            m_file->flush();
-            return true;
-        }
-    }
-
-    if (!m_file->open(QIODevice::ReadWrite | QIODevice::Truncate))
-    {
-        delete m_file;
-        m_file = nullptr;
-        return false;
-    }
-
-    m_file->write(m_data);
-    m_file->flush();
-    return true;
-}
-
-void FlashImage::close()
-{
-    if (m_file)
-    {
-        m_file->flush();
-        m_file->close();
-        delete m_file;
-        m_file = nullptr;
-    }
 }
 
 bool FlashImage::contains(quint32 address, quint32 length) const
 {
-    if (length == 0 || m_size == 0)
-    {
-        return false;
-    }
-    if (address < m_base)
-    {
-        return false;
-    }
-    quint64 offset = static_cast<quint64>(address) - m_base;
-    return (offset + length) <= m_size;
-}
-
-bool FlashImage::eraseAll()
-{
-    if (m_data.isEmpty())
-    {
-        return false;
-    }
-
-    m_data.fill(static_cast<char>(0xFF));
-    m_writtenBytes = 0;
-    m_erasedRanges.clear();
-    markErased(m_base, m_size);
-
-    if (m_file)
-    {
-        m_file->seek(0);
-        m_file->write(m_data);
-        m_file->flush();
-    }
-    return true;
+    Q_UNUSED(address);
+    return length != 0;
 }
 
 bool FlashImage::eraseRange(quint32 address, quint32 length)
 {
-    if (!contains(address, length))
+    if (length == 0)
     {
         return false;
     }
 
-    quint32 offset = address - m_base;
-    m_data.replace(static_cast<int>(offset), static_cast<int>(length), QByteArray(static_cast<int>(length), static_cast<char>(0xFF)));
-    writeFile(address, QByteArray(static_cast<int>(length), static_cast<char>(0xFF)));
+    const quint32 end = address + length;
+    for (auto it = m_sparse.begin(); it != m_sparse.end(); )
+    {
+        const quint32 s = it.key();
+        const quint32 e = s + static_cast<quint32>(it.value().size());
+        if (s < end && e > address)
+        {
+            it = m_sparse.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
     markErased(address, length);
     return true;
 }
 
 bool FlashImage::write(quint32 address, const QByteArray &data)
 {
-    if (data.isEmpty() || !contains(address, static_cast<quint32>(data.size())))
+    if (data.isEmpty())
     {
         return false;
     }
 
-    quint32 offset = address - m_base;
-    m_data.replace(static_cast<int>(offset), data.size(), data);
+    m_sparse.insert(address, data);
     m_writtenBytes += static_cast<quint32>(data.size());
-    writeFile(address, data);
     return true;
 }
 
@@ -202,62 +106,12 @@ void FlashImage::markErased(quint32 address, quint32 length)
     m_erasedRanges.append(qMakePair(address, length));
 }
 
-QByteArray FlashImage::read(quint32 address, quint32 length) const
+QByteArray FlashImage::flatten() const
 {
-    if (!contains(address, length))
+    QByteArray all;
+    for (auto it = m_sparse.constBegin(); it != m_sparse.constEnd(); ++it)
     {
-        return QByteArray();
+        all.append(it.value());
     }
-
-    quint32 offset = address - m_base;
-    return m_data.mid(static_cast<int>(offset), static_cast<int>(length));
-}
-
-bool FlashImage::writeFile(quint32 address, const QByteArray &data)
-{
-    if (!m_file || !m_file->isOpen())
-    {
-        return false;
-    }
-
-    quint32 offset = address - m_base;
-    m_file->seek(offset);
-    qint64 written = m_file->write(data);
-    return written == data.size();
-}
-
-bool FlashImage::save()
-{
-    if (m_path.isEmpty() || m_data.isEmpty())
-    {
-        return false;
-    }
-
-    if (m_file && m_file->isOpen())
-    {
-        return flush();
-    }
-
-    QFile file(m_path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-    {
-        return false;
-    }
-    return file.write(m_data) == m_data.size();
-}
-
-bool FlashImage::flush()
-{
-    if (!m_file || !m_file->isOpen())
-    {
-        return false;
-    }
-    m_file->flush();
-    return true;
-}
-
-QString FlashImage::getSha256() const
-{
-    QByteArray digest = QCryptographicHash::hash(m_data, QCryptographicHash::Sha256);
-    return QString::fromLatin1(digest.toHex());
+    return all;
 }

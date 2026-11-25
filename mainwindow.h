@@ -33,11 +33,6 @@ private slots:
     void onStartServerClicked();
     void onStopServerClicked();
 
-    // 镜像
-    void onBrowseImageClicked();
-    void onClearImageClicked();
-    void onSaveImageClicked();
-
     // 日志
     void onClearLogClicked();
     void onExportLogClicked();
@@ -55,6 +50,7 @@ private slots:
     void onServerError(QString error);
     void onServerStateChanged(bool running);
     void onCanError(QString error);
+    void onEcuTypeChanged(int index);
 
 private:
     struct LogEntry
@@ -68,6 +64,8 @@ private:
 
     void setupUi();
     void setupConnections();
+    void createServer();
+    void applyEcuDefaults(int ecuType);
     void updateControlsState();
     void updateStatusBar();
     void appendLogRow(const LogEntry &entry);
@@ -88,19 +86,14 @@ private:
     QLabel *m_deviceStateLabel;
 
     // UDS 配置
+    QComboBox *m_ecuTypeCombo;
     QLineEdit *m_requestIdEdit;
     QLineEdit *m_responseIdEdit;
     QLineEdit *m_functionalIdEdit;
     QCheckBox *m_extendedCheck;
-    QLineEdit *m_flashBaseEdit;
-    QLineEdit *m_flashSizeEdit;
     QSpinBox *m_p2Spin;
-    QLineEdit *m_imagePathEdit;
-    QPushButton *m_browseButton;
     QPushButton *m_startButton;
     QPushButton *m_stopButton;
-    QPushButton *m_clearImageButton;
-    QPushButton *m_saveImageButton;
 
     // 状态
     QLabel *m_sessionLabel;
