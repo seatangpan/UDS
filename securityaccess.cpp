@@ -17,27 +17,27 @@ void SecurityAccess::reset()
     m_attemptsExceeded = false;
 }
 
-QByteArray SecurityAccess::generateSeed(quint8 level)
+QByteArray SecurityAccess::generateSeed(quint8 level, quint8 size)
 {
     m_pendingLevel = level;
     m_lastSeed.clear();
 
     quint32 value = QRandomGenerator::global()->generate();
-    m_lastSeed.append(static_cast<char>((value >> 24) & 0xFF));
-    m_lastSeed.append(static_cast<char>((value >> 16) & 0xFF));
-    m_lastSeed.append(static_cast<char>((value >> 8) & 0xFF));
-    m_lastSeed.append(static_cast<char>(value & 0xFF));
+    for (int i = 0; i < size; i++)
+    {
+        m_lastSeed.append(static_cast<char>((value >> (8 * (size - 1 - i))) & 0xFF));
+    }
     return m_lastSeed;
 }
 
-bool SecurityAccess::hasSeed(quint8 level) const
+bool SecurityAccess::hasSeed(quint8 level, quint8 size) const
 {
-    return m_pendingLevel == level && m_lastSeed.size() == 4;
+    return m_pendingLevel == level && m_lastSeed.size() == size;
 }
 
-bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key, quint32 mask)
+bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key, quint32 mask, quint8 size)
 {
-    if (!hasSeed(level))
+    if (!hasSeed(level, size))
     {
         return false;
     }
@@ -48,13 +48,13 @@ bool SecurityAccess::verifyKey(quint8 level, const QByteArray &key, quint32 mask
     }
 
     bool valid = false;
-    if (key.size() == 4)
+    if (key.size() == size)
     {
         if (0U == mask)
         {
             valid = true;
         }
-        else
+        else if (4U == size)
         {
             const quint32 seed = (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(0))) << 24)
                                | (static_cast<quint32>(static_cast<quint8>(m_lastSeed.at(1))) << 16)

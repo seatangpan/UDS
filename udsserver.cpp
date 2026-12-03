@@ -7,8 +7,6 @@
 #define S3_TIMEOUT_MS      5500
 #define RESET_BUSY_MS      1500
 #define PENDING_DELAY_MS   20
-#define MAX_BLOCK_LENGTH   0x0FFF
-#define MAX_BLOCK_DATA     (MAX_BLOCK_LENGTH - 2)
 #define HASH_CHUNK_SIZE    (64U * 1024U)
 
 static QString payloadToHex(const QByteArray &data)
@@ -620,7 +618,7 @@ void UdsServer::handleSecurityAccess(const QByteArray &request)
             return;
         }
 
-        QByteArray seed = m_security.generateSeed(sub);
+        QByteArray seed = m_security.generateSeed(sub, securityKeySize());
         if (seed.isEmpty())
         {
             respondNegative(0x27, 0x12);
@@ -636,14 +634,14 @@ void UdsServer::handleSecurityAccess(const QByteArray &request)
     else
     {
         const quint8 level = sub - 1;
-        if (!m_security.hasSeed(level))
+        if (!m_security.hasSeed(level, securityKeySize()))
         {
             respondNegative(0x27, 0x24);
             return;
         }
 
         QByteArray key = request.mid(2);
-        if (m_security.verifyKey(level, key, securityKeyMask()))
+        if (m_security.verifyKey(level, key, securityKeyMask(), securityKeySize()))
         {
             QByteArray response;
             response.append(static_cast<char>(0x67));
@@ -769,9 +767,7 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
         return;
     }
 
-    switch (routineId)
-    {
-    case 0x0202:
+    if (routineId == integrityRoutineId())
     {
         if (!requireProgrammingSecurity(0x31))
         {
@@ -807,15 +803,23 @@ void UdsServer::handleRoutineControl(const QByteArray &request)
                   QString("CRC 校验通过: 0x%1")
                       .arg(actual, 8, 16, QLatin1Char('0')));
 
+        /* TCU/MCU: 每段(34→36→37)独立校验, 通过后清空; VCU: 累计不清空 */
+        if (crcClearAfterCheck())
+        {
+            m_ramData.clear();
+        }
+
         if (!suppress)
         {
             response.append(static_cast<char>(0x00));
             respondPending(0x31);
             respondPositive(response, PENDING_DELAY_MS);
         }
-        break;
+        return;
     }
 
+    switch (routineId)
+    {
     case 0xFF00:
     {
         if (!requireProgrammingSecurity(0x31))
@@ -952,12 +956,13 @@ void UdsServer::handleRequestDownload(const QByteArray &request)
     m_downloadTotal = length;
     m_downloadActive = true;
     m_unerasedWarned = false;
+    /* CRC 累计不在 34 清空: VCU 多段下载后一次整镜像校验; 清空统一在完整性检查之后 (crcClearAfterCheck) */
 
     QByteArray response;
     response.append(static_cast<char>(0x74));
     response.append(static_cast<char>(0x20));       // 最大块长度 2 字节
-    response.append(static_cast<char>((MAX_BLOCK_LENGTH >> 8) & 0xFF));
-    response.append(static_cast<char>(MAX_BLOCK_LENGTH & 0xFF));
+    response.append(static_cast<char>((maxBlockLength() >> 8) & 0xFF));
+    response.append(static_cast<char>(maxBlockLength() & 0xFF));
     respondPositive(response);
 
     emit downloadProgress(0, m_downloadTotal);
@@ -989,7 +994,7 @@ void UdsServer::handleTransferData(const QByteArray &request)
     }
 
     QByteArray data = request.mid(2);
-    const quint32 expectedLength = qMin<quint32>(static_cast<quint32>(MAX_BLOCK_DATA),
+    const quint32 expectedLength = qMin<quint32>(static_cast<quint32>(maxBlockLength() - 2),
                                                  m_downloadRemaining);
     if (static_cast<quint32>(data.size()) != expectedLength)
     {
@@ -1155,7 +1160,7 @@ bool UdsServer::readDid(quint16 did, QByteArray &value) const
         return true;
     case 0xF193:
     case 0xF195:
-        value = QByteArray(14, static_cast<char>(0xFF));
+        value = QByteArray(4, static_cast<char>(0xFF));
         return true;
     case 0xF1A2:
         value = QByteArray("UAES", 4);

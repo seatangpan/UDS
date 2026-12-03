@@ -70,8 +70,12 @@ protected:
     virtual bool isProgrammingSession(quint8 session) const = 0;
     virtual bool isSecuritySubSupported(quint8 sub) const = 0;
     virtual quint32 securityKeyMask() const = 0;
+    virtual quint8 securityKeySize() const { return 4; }
     virtual quint16 precheckRoutineId() const = 0;
     virtual bool precheckRespondsStatus() const = 0;
+    virtual quint16 integrityRoutineId() const { return 0x0202; }
+    virtual bool crcClearAfterCheck() const { return false; }
+    virtual quint16 maxBlockLength() const { return 0x0FFF; }
 
 private:
     void run() override;
@@ -212,6 +216,33 @@ protected:
     quint32 securityKeyMask() const override { return 0x28367B24U; }
     quint16 precheckRoutineId() const override { return 0xF002; }
     bool precheckRespondsStatus() const override { return true; }
+    bool crcClearAfterCheck() const override { return true; }
+    quint16 maxBlockLength() const override { return 0x03FF; }
+};
+
+/* MCU 控制器（汇川五合一/单主驱 TM1） */
+class McuServer : public UdsServer
+{
+public:
+    explicit McuServer(QObject *parent = nullptr) : UdsServer(parent) {}
+
+protected:
+    bool isSessionSupported(quint8 session) const override
+    {
+        return session == 0x01 || session == 0x02 || session == 0x03;
+    }
+    bool isProgrammingSession(quint8 session) const override
+    {
+        return session == 0x02;
+    }
+    bool isSecuritySubSupported(quint8 sub) const override
+    {
+        return sub == 0x03 || sub == 0x04;
+    }
+    quint32 securityKeyMask() const override { return 0U; }
+    quint16 precheckRoutineId() const override { return 0xFF02; }
+    bool precheckRespondsStatus() const override { return true; }
+    quint16 integrityRoutineId() const override { return 0xF1A0; }
 };
 
 #endif // UDSSERVER_H

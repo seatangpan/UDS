@@ -145,6 +145,7 @@ void MainWindow::setupUi()
     m_ecuTypeCombo = new QComboBox(udsGroup);
     m_ecuTypeCombo->addItem("VCU", 0);
     m_ecuTypeCombo->addItem("TCU", 1);
+    m_ecuTypeCombo->addItem("MCU", 2);
     udsLayout->addWidget(m_ecuTypeCombo, 3, 1);
 
     mainLayout->addWidget(udsGroup);
@@ -251,9 +252,19 @@ void MainWindow::createServer()
         m_server = nullptr;
     }
 
-    const bool tcu = (nullptr != m_ecuTypeCombo && 1 == m_ecuTypeCombo->currentData().toInt());
-    m_server = tcu ? static_cast<UdsServer *>(new TcuServer(this))
-                   : static_cast<UdsServer *>(new VcuServer(this));
+    const int ecuType = (nullptr != m_ecuTypeCombo) ? m_ecuTypeCombo->currentData().toInt() : 0;
+    switch (ecuType)
+    {
+    case 1:
+        m_server = static_cast<UdsServer *>(new TcuServer(this));
+        break;
+    case 2:
+        m_server = static_cast<UdsServer *>(new McuServer(this));
+        break;
+    default:
+        m_server = static_cast<UdsServer *>(new VcuServer(this));
+        break;
+    }
 
     connect(m_server, &UdsServer::udsMessage, this, &MainWindow::onUdsMessage);
     connect(m_server, &UdsServer::sessionChanged, this, &MainWindow::onSessionChanged);
@@ -274,6 +285,14 @@ void MainWindow::applyEcuDefaults(int ecuType)
         m_requestIdEdit->setText("0x18DA03F1");
         m_responseIdEdit->setText("0x18DAF103");
         m_functionalIdEdit->setText("0x18DBFFF1");
+        m_extendedCheck->setChecked(true);
+    }
+    else if (2 == ecuType)
+    {
+        /* MCU（汇川 TM1 单驱控制器，29bit） */
+        m_requestIdEdit->setText("0x18DAD2FA");
+        m_responseIdEdit->setText("0x18DAFAD2");
+        m_functionalIdEdit->setText("0x18DBFFFA");
         m_extendedCheck->setChecked(true);
     }
     else
