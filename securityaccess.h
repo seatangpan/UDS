@@ -17,8 +17,8 @@ public:
 
     bool hasSeed(quint8 level, quint8 size = 4) const;
 
-    // 校验密钥：mask 为 0 时仅校验长度，非 0 时按 (((seed<<3)^(seed>>7))<<5)^((seed|mask)<<4)（仅 4 字节）
-    bool verifyKey(quint8 level, const QByteArray &key, quint32 mask, quint8 size = 4);
+    // 校验密钥：仅校验长度, 不校验内容 (密钥算法保密, 模拟器不实现)
+    bool verifyKey(quint8 level, const QByteArray &key, quint8 size = 4);
 
     int getUnlockedLevel() const { return m_unlockedLevel; }
     bool isAttemptsExceeded() const { return m_attemptsExceeded; }

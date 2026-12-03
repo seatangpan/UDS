@@ -69,7 +69,6 @@ protected:
     virtual bool isSessionSupported(quint8 session) const = 0;
     virtual bool isProgrammingSession(quint8 session) const = 0;
     virtual bool isSecuritySubSupported(quint8 sub) const = 0;
-    virtual quint32 securityKeyMask() const = 0;
     virtual quint8 securityKeySize() const { return 4; }
     virtual quint16 precheckRoutineId() const = 0;
     virtual bool precheckRespondsStatus() const = 0;
@@ -189,7 +188,6 @@ protected:
     {
         return sub >= 0x01 && sub <= 0x04;
     }
-    quint32 securityKeyMask() const override { return 0U; }
     quint16 precheckRoutineId() const override { return 0x0203; }
     bool precheckRespondsStatus() const override { return false; }
 };
@@ -213,7 +211,6 @@ protected:
     {
         return sub == 0x61 || sub == 0x62;
     }
-    quint32 securityKeyMask() const override { return 0x28367B24U; }
     quint16 precheckRoutineId() const override { return 0xF002; }
     bool precheckRespondsStatus() const override { return true; }
     bool crcClearAfterCheck() const override { return true; }
@@ -239,7 +236,6 @@ protected:
     {
         return sub == 0x03 || sub == 0x04;
     }
-    quint32 securityKeyMask() const override { return 0U; }
     quint16 precheckRoutineId() const override { return 0xFF02; }
     bool precheckRespondsStatus() const override { return true; }
     quint16 integrityRoutineId() const override { return 0xF1A0; }

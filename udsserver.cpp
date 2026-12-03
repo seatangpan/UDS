@@ -641,7 +641,7 @@ void UdsServer::handleSecurityAccess(const QByteArray &request)
         }
 
         QByteArray key = request.mid(2);
-        if (m_security.verifyKey(level, key, securityKeyMask(), securityKeySize()))
+        if (m_security.verifyKey(level, key, securityKeySize()))
         {
             QByteArray response;
             response.append(static_cast<char>(0x67));
